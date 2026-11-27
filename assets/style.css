@@ -206,6 +206,9 @@ main.container { padding: 24px 16px; flex: 1; }
 .admin-section h2 { font-size: 1.1rem; margin-bottom: 14px; }
 .admin-section h3 { font-size: 1rem; margin: 22px 0 12px; border-top: 1px solid #eee; padding-top: 16px; }
 .admin-section code { background: #f4f4f4; padding: 2px 6px; border-radius: 3px; font-size: 0.82rem; }
+.api-key-input { flex: 1; min-width: 200px; font-family: monospace; font-size: .85rem; padding: 7px 10px; border: 1px solid #ccc; border-radius: 4px; background: #f9f9f9; color: inherit; }
+.role-select { font: inherit; padding: 4px; border: 1px solid #ccc; border-radius: 4px; }
+.badge-api { background: #eef; color: #447; text-transform: none; letter-spacing: 0; font-weight: 600; }
 
 /* ── Empty / Error states ── */
 .empty-state { color: #888; padding: 20px 0; }
@@ -215,6 +218,63 @@ main.container { padding: 24px 16px; flex: 1; }
 
 /* ── Utility ── */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+
+/* ── Dark mode (follows the browser / OS setting) ── */
+@media (prefers-color-scheme: dark) {
+    body { color: #e3e6ea; background: #121417; }
+
+    /* Surfaces */
+    .board-table, .post, .reply-form, .login-prompt, .post-form, .auth-form,
+    .admin-section, .forum-stats { background: #1c1f24; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
+
+    /* Header, footer, table heads */
+    #site-header { background: #0f1f33; box-shadow: 0 2px 4px rgba(0,0,0,.5); }
+    #site-footer { background: #0b0c0e; color: #7d848e; }
+    .board-table th { background: #16304d; color: #d6e4f3; }
+    .board-table td { border-bottom-color: #2a2e35; }
+    .board-table tbody tr:hover td { background: #23272e; }
+
+    /* Links (navy is unreadable on dark) */
+    .breadcrumb a, .section-link, .thread-cell a, .pagination a, .post-actions a, .link-btn,
+    main a { color: #8ab4e8; }
+    .forum-stats dd { color: #8ab4e8; }
+
+    /* Secondary text */
+    .breadcrumb, .section-description, .auth-form p, .form-row label, .error-page p { color: #a3aab4; }
+    .section-desc, .stat-cell, .replies-heading, .pagination span, .post-meta, .thread-author,
+    .forum-stats h2, .forum-stats dt, .muted, .empty-state, .blocked-notice, .form-group small { color: #8f96a0; }
+    .post-meta strong, .form-group label, .error-page h1 { color: #d0d4da; }
+
+    /* Form controls */
+    .form-group input[type=text], .form-group input[type=email], .form-group input[type=password],
+    .form-group select, .form-group textarea, .reply-form textarea, .api-key-input, .role-select {
+        background: #15171b; color: #e3e6ea; border-color: #3a404a;
+    }
+    .form-group input:focus, .form-group select:focus, .form-group textarea:focus, .reply-form textarea:focus { border-color: #8ab4e8; }
+    .bb-btn { background: #2a2e35; border-color: #3a404a; color: #e3e6ea; }
+    .bb-btn:hover { background: #343941; }
+
+    /* Buttons and badges */
+    .btn { background: #2b5a8a; color: #fff; }
+    .btn:hover { background: #356aa0; }
+    .btn-danger { background: #b03a2e; }
+    .btn-danger:hover { background: #c4473a; }
+    .badge-admin { background: #2b5a8a; }
+    .badge-mod   { background: #5a626c; }
+    .badge-api   { background: #2a3350; color: #b8c4f0; }
+
+    /* Messages */
+    .flash--success { background: #15301d; color: #9fdcb0; border-color: #1f4a2b; }
+    .flash--error, .errors { background: #3a1a1d; color: #f2aeb4; border-color: #5a262b; }
+    .error { color: #f08a80; }
+
+    /* Misc */
+    .mod-actions, .report-item, .admin-section h3 { border-color: #2a2e35; }
+    .report-quote { background: #23272e; border-left-color: #4a515c; }
+    .admin-section code { background: #2a2e35; color: #e3e6ea; }
+    .danger-zone { border-color: #5a262b; }
+    .danger-zone h2 { color: #f08a80; }
+}
 
 /* ── Responsive ── */
 @media (max-width: 600px) {

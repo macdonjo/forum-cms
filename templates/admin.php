@@ -28,10 +28,10 @@
 
 <section class="admin-section" style="margin-bottom:20px">
     <h2>API</h2>
-    <p style="margin-bottom:12px;font-size:.9rem;color:#555">Use this key to authenticate API requests via <code>Authorization: Bearer {key}</code> or <code>?key={key}</code>.</p>
+    <p class="muted" style="margin-bottom:12px">Use this key to authenticate API requests via <code>Authorization: Bearer {key}</code> or <code>?key={key}</code>.</p>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
         <input type="password" value="<?= h($api_key) ?>" readonly
-               style="flex:1;min-width:200px;font-family:monospace;font-size:.85rem;padding:7px 10px;border:1px solid #ccc;border-radius:4px;background:#f9f9f9"
+               class="api-key-input"
                onclick="this.type='text'" title="Click to reveal">
         <button onclick="navigator.clipboard.writeText('<?= h($api_key) ?>');this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',1500)"
                 class="btn" type="button">Copy</button>
@@ -65,7 +65,7 @@
 
 <section class="admin-section" style="margin-bottom:20px">
     <h2>Updates</h2>
-    <p style="margin-bottom:12px;font-size:.9rem;color:#555">
+    <p class="muted" style="margin-bottom:12px">
         Version: <strong><?= h(Updater::currentVersion()) ?></strong>
         &nbsp;&middot;&nbsp;
         <?php $checked = Updater::lastChecked(); ?>
@@ -78,7 +78,7 @@
         <button type="submit" class="btn">Update Now</button>
     </form>
     <?php if (!empty($update_msg)): ?>
-    <p style="margin-top:10px;font-size:.9rem;color:<?= $update_msg === 'Updated successfully.' ? '#155724' : '#721c24' ?>">
+    <p class="flash flash--<?= $update_msg === 'Updated successfully.' ? 'success' : 'error' ?>" style="margin-top:10px">
         <?= h($update_msg) ?>
     </p>
     <?php endif ?>
@@ -93,10 +93,10 @@
         <tbody>
         <?php foreach ($users as $u): ?>
         <tr>
-            <td><strong><?= h($u['username']) ?></strong><?= role_badge($u['role']) ?><?php if (($u['source'] ?? 'web') === 'api'): ?> <span title="Created through the API (seeded account)" style="font-size:.7rem;padding:1px 5px;border-radius:3px;background:#eef;color:#447">API</span><?php endif; ?><?php if ($u['banned_at']): ?> <span class="badge badge-banned">Banned</span><?php endif ?></td>
-            <td style="font-size:.85rem;color:#666"><?= h($u['email']) ?></td>
+            <td><strong><?= h($u['username']) ?></strong><?= role_badge($u['role']) ?><?php if (($u['source'] ?? 'web') === 'api'): ?> <span title="Created through the API (seeded account)" class="badge badge-api">API</span><?php endif; ?><?php if ($u['banned_at']): ?> <span class="badge badge-banned">Banned</span><?php endif ?></td>
+            <td class="muted" style="font-size:.85rem"><?= h($u['email']) ?></td>
             <td><?= h($u['role']) ?></td>
-            <td style="font-size:.85rem;color:#666"><?= date('M j, Y', strtotime($u['created_at'])) ?></td>
+            <td class="muted" style="font-size:.85rem"><?= date('M j, Y', strtotime($u['created_at'])) ?></td>
             <td style="white-space:nowrap">
                 <?php if ($u['role'] !== 'admin'): ?>
                 <form method="post" action="/cp/user/ban" class="inline-form" style="margin-right:6px">
@@ -113,7 +113,7 @@
                 <form method="post" action="/cp/user/role" class="inline-form">
                     <?= csrf_field() ?>
                     <input type="hidden" name="id" value="<?= (int)$u['id'] ?>">
-                    <select name="role" onchange="this.form.submit()" style="font:inherit;padding:4px;border:1px solid #ccc;border-radius:4px">
+                    <select name="role" onchange="this.form.submit()" class="role-select">
                         <option value="user"      <?= $u['role'] === 'user'      ? 'selected' : '' ?>>User</option>
                         <option value="moderator" <?= $u['role'] === 'moderator' ? 'selected' : '' ?>>Moderator</option>
                     </select>

@@ -3,6 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#1a3a5c" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#0f1f33" media="(prefers-color-scheme: dark)">
     <title><?= h($title) ?></title>
     <?php if (!empty($noindex)): ?>
     <meta name="robots" content="noindex,follow">
