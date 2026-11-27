@@ -30,7 +30,9 @@ body {
 .username, #site-header nav a.username { color: #7ab3e0; font-size: 0.875rem; }
 
 /* ── Main ── */
-main.container { padding: 24px 16px; flex: 1; }
+/* width:100% — as a flex item, margin:auto would otherwise shrink <main> to its
+   content, so short pages (home, section) came out narrower than the header. */
+main.container { padding: 24px 16px; flex: 1; width: 100%; }
 
 /* ── Footer ── */
 #site-footer { background: #1a1a1a; color: #888; padding: 16px 0; margin-top: 48px; font-size: 0.8rem; }
