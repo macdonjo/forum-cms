@@ -136,15 +136,27 @@ $PER_PAGE = $config['posts_per_page'];
 $router->add('GET', '/', function() use ($config) {
     $sections = DB::all("
         SELECT s.*,
-               COUNT(DISTINCT t.id) AS thread_count,
-               MAX(t.updated_at)    AS last_activity
+               COUNT(t.id)                          AS thread_count,
+               COUNT(t.id) + COALESCE(SUM(t.reply_count), 0) AS message_count,
+               MAX(t.updated_at)                    AS last_activity
         FROM sections s
         LEFT JOIN threads t ON t.section_id = s.id AND t.created_at <= NOW()
         GROUP BY s.id
         ORDER BY s.display_order, s.name
     ");
+    // Forum-wide totals for the footer. threads.reply_count only counts visible
+    // replies, so scheduled content stays out of these numbers.
+    $stats = DB::one("
+        SELECT COUNT(*) AS threads, COALESCE(SUM(reply_count), 0) AS replies
+        FROM threads WHERE created_at <= NOW()
+    ");
+    $stats['members'] = (int)DB::one("SELECT COUNT(*) AS c FROM users WHERE id != ?", [deleted_user_id()])['c'];
+    $stats['newest']  = DB::one("
+        SELECT username FROM users WHERE id != ? AND banned_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1
+    ", [deleted_user_id()])['username'] ?? null;
     render('home', [
         'sections'    => $sections,
+        'stats'       => $stats,
         'title'       => $config['app_name'],
         'description' => $config['forum_description'],
         'canonical'   => $config['app_url'] . '/',

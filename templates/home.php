@@ -12,7 +12,7 @@
     <thead>
         <tr>
             <th>Section</th>
-            <th>Threads</th>
+            <th>Messages</th>
             <th>Last activity</th>
         </tr>
     </thead>
@@ -25,7 +25,7 @@
                 <p class="section-desc"><?= h($s['description']) ?></p>
                 <?php endif ?>
             </td>
-            <td class="stat-cell"><?= (int)$s['thread_count'] ?></td>
+            <td class="stat-cell" title="<?= number_format((int)$s['thread_count']) ?> threads"><?= number_format((int)$s['message_count']) ?></td>
             <td class="stat-cell">
                 <?php if ($s['last_activity']): ?>
                 <time datetime="<?= date('c', strtotime($s['last_activity'])) ?>" data-fmt="date"><?= date('M j, Y', strtotime($s['last_activity'])) ?></time>
@@ -35,4 +35,17 @@
     <?php endforeach ?>
     </tbody>
 </table>
+
+<section class="forum-stats" aria-label="Forum statistics">
+    <h2>Forum statistics</h2>
+    <dl>
+        <div><dt>Threads</dt><dd><?= number_format((int)$stats['threads']) ?></dd></div>
+        <div><dt>Replies</dt><dd><?= number_format((int)$stats['replies']) ?></dd></div>
+        <div><dt>Messages</dt><dd><?= number_format((int)$stats['threads'] + (int)$stats['replies']) ?></dd></div>
+        <div><dt>Members</dt><dd><?= number_format($stats['members']) ?></dd></div>
+        <?php if ($stats['newest']): ?>
+        <div><dt>Newest member</dt><dd><?= h($stats['newest']) ?></dd></div>
+        <?php endif ?>
+    </dl>
+</section>
 <?php endif ?>

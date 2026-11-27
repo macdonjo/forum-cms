@@ -167,6 +167,13 @@ main.container { padding: 24px 16px; flex: 1; }
 .inline-delete { display: inline; margin-left: 10px; }
 .inline-delete button { padding: 2px 8px; font-size: 0.75rem; vertical-align: middle; }
 
+/* ── Homepage forum statistics ── */
+.forum-stats { background: #fff; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,.08); padding: 14px 18px; margin-top: 20px; }
+.forum-stats h2 { font-size: 0.78rem; text-transform: uppercase; letter-spacing: .05em; color: #888; font-weight: 600; margin-bottom: 10px; }
+.forum-stats dl { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 0; }
+.forum-stats dt { font-size: 0.78rem; color: #888; }
+.forum-stats dd { margin: 0; font-size: 1.05rem; font-weight: 600; color: #1a3a5c; font-variant-numeric: tabular-nums; }
+
 /* ── Report / block / account ── */
 .inline-form { display: inline; }
 .link-btn { background: none; border: none; padding: 0; font: inherit; color: #1a3a5c; cursor: pointer; }
