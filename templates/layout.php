@@ -49,7 +49,8 @@
         <nav>
             <?php if (Auth::check()): $u = Auth::user(); ?>
                 <a href="/new-thread">+ New Thread</a>
-                <span class="username"><?= h($u['username']) ?></span>
+                <a href="/account" class="username" title="Your account"><?= h($u['username']) ?></a>
+                <?php if ($u['is_mod']): $rc = open_report_count(); ?><a href="/cp/reports">Reports<?php if ($rc): ?> <span class="badge badge-count"><?= $rc ?></span><?php endif ?></a><?php endif ?>
                 <?php if ($u['is_admin']): ?><a href="/cp">Admin CP</a><?php endif ?>
                 <a href="/logout">Logout</a>
             <?php else: ?>

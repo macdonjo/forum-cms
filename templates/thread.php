@@ -11,13 +11,28 @@
             by <strong><?= h($thread['author']) ?></strong><?= role_badge($thread['author_role']) ?>
             &middot; <time datetime="<?= date('c', strtotime($thread['created_at'])) ?>" data-fmt="datetime"><?= date('M j, Y \a\t g:i a', strtotime($thread['created_at'])) ?></time>
             &middot; <?= (int)$thread['view_count'] ?> views
+            <?php if (can_act_on((int)$thread['user_id']) && !$op_blocked): ?>
+            <?= post_actions('thread', (int)$thread['id'], (int)$thread['user_id'], $thread['author']) ?>
+            <?php endif ?>
         </div>
     </header>
+    <?php if ($op_blocked): ?>
+    <div class="blocked-notice">
+        You&rsquo;ve blocked <?= h($thread['author']) ?>, so this post is hidden.
+        <form method="post" action="/block" class="inline-form">
+            <?= csrf_field() ?>
+            <input type="hidden" name="user_id" value="<?= (int)$thread['user_id'] ?>">
+            <input type="hidden" name="action" value="unblock">
+            <button type="submit" class="link-btn">Unblock</button>
+        </form>
+    </div>
+    <?php else: ?>
     <div class="post-body"><?= bbcode($thread['body']) ?></div>
     <?php if ($thread['image']): ?>
     <div class="post-image">
         <img src="/uploads/<?= h($thread['image']) ?>" alt="" loading="lazy">
     </div>
+    <?php endif ?>
     <?php endif ?>
     <?php if (Auth::isMod()): ?>
     <div class="mod-actions">
@@ -46,10 +61,13 @@
 <section class="replies">
     <h2 class="replies-heading"><?= (int)$thread['reply_count'] ?> <?= $thread['reply_count'] === 1 ? 'Reply' : 'Replies' ?></h2>
     <?php foreach ($replies as $r): ?>
-    <article class="post reply">
+    <article class="post reply" id="r<?= (int)$r['id'] ?>">
         <div class="post-meta">
             <strong><?= h($r['author']) ?></strong><?= role_badge($r['author_role']) ?>
             &middot; <time datetime="<?= date('c', strtotime($r['created_at'])) ?>" data-fmt="datetime"><?= date('M j, Y \a\t g:i a', strtotime($r['created_at'])) ?></time>
+            <?php if (can_act_on((int)$r['user_id'])): ?>
+            <?= post_actions('reply', (int)$r['id'], (int)$r['user_id'], $r['author']) ?>
+            <?php endif ?>
             <?php if (Auth::isMod()): ?>
             <form method="post" action="/reply/delete" class="inline-delete" onsubmit="return confirm('Delete this reply?')">
                 <?= csrf_field() ?>

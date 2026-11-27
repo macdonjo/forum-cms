@@ -1,4 +1,5 @@
 <h1>Admin</h1>
+<p style="margin-bottom:16px"><a href="/cp/reports">Report queue</a> &middot; <?= open_report_count() ?> open</p>
 
 <section class="admin-section" style="margin-bottom:20px">
     <h2>Settings</h2>
@@ -92,13 +93,24 @@
         <tbody>
         <?php foreach ($users as $u): ?>
         <tr>
-            <td><strong><?= h($u['username']) ?></strong><?= role_badge($u['role']) ?><?php if (($u['source'] ?? 'web') === 'api'): ?> <span title="Created through the API (seeded account)" style="font-size:.7rem;padding:1px 5px;border-radius:3px;background:#eef;color:#447">API</span><?php endif; ?></td>
+            <td><strong><?= h($u['username']) ?></strong><?= role_badge($u['role']) ?><?php if (($u['source'] ?? 'web') === 'api'): ?> <span title="Created through the API (seeded account)" style="font-size:.7rem;padding:1px 5px;border-radius:3px;background:#eef;color:#447">API</span><?php endif; ?><?php if ($u['banned_at']): ?> <span class="badge badge-banned">Banned</span><?php endif ?></td>
             <td style="font-size:.85rem;color:#666"><?= h($u['email']) ?></td>
             <td><?= h($u['role']) ?></td>
             <td style="font-size:.85rem;color:#666"><?= date('M j, Y', strtotime($u['created_at'])) ?></td>
-            <td>
+            <td style="white-space:nowrap">
                 <?php if ($u['role'] !== 'admin'): ?>
-                <form method="post" action="/cp/user/role">
+                <form method="post" action="/cp/user/ban" class="inline-form" style="margin-right:6px">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="id" value="<?= (int)$u['id'] ?>">
+                    <?php if ($u['banned_at']): ?>
+                    <input type="hidden" name="action" value="unban">
+                    <button type="submit" class="btn btn-sm">Unban</button>
+                    <?php else: ?>
+                    <input type="hidden" name="action" value="ban">
+                    <button type="submit" class="btn btn-sm btn-danger">Ban</button>
+                    <?php endif ?>
+                </form>
+                <form method="post" action="/cp/user/role" class="inline-form">
                     <?= csrf_field() ?>
                     <input type="hidden" name="id" value="<?= (int)$u['id'] ?>">
                     <select name="role" onchange="this.form.submit()" style="font:inherit;padding:4px;border:1px solid #ccc;border-radius:4px">

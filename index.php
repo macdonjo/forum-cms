@@ -45,6 +45,54 @@ DB::execute("CREATE TABLE IF NOT EXISTS settings (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
 DB::execute("INSERT IGNORE INTO settings (`key`, `value`) VALUES ('api_key', ?)", [API::generateKey()]);
 
+// Auto-migrate: bans (moderators "eject" abusive users — App Store guideline 1.2)
+if (!DB::all("SHOW COLUMNS FROM users LIKE 'banned_at'")) {
+    DB::execute("ALTER TABLE users ADD COLUMN banned_at DATETIME NULL DEFAULT NULL");
+}
+
+// Auto-migrate: user-to-user blocks (blocker stops seeing the blocked user's posts)
+DB::execute("CREATE TABLE IF NOT EXISTS blocks (
+    blocker_id INT UNSIGNED NOT NULL,
+    blocked_id INT UNSIGNED NOT NULL,
+    created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (blocker_id, blocked_id),
+    FOREIGN KEY (blocker_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (blocked_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
+// Auto-migrate: content reports (post_id is a thread or reply id, per post_type)
+DB::execute("CREATE TABLE IF NOT EXISTS reports (
+    id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    reporter_id INT UNSIGNED NULL,
+    post_type   ENUM('thread','reply') NOT NULL,
+    post_id     INT UNSIGNED NOT NULL,
+    reason      VARCHAR(20)  NOT NULL,
+    details     TEXT         NULL,
+    status      ENUM('open','resolved') NOT NULL DEFAULT 'open',
+    resolution  VARCHAR(20)  NULL,
+    resolved_by INT UNSIGNED NULL,
+    resolved_at DATETIME     NULL,
+    created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY one_per_reporter (reporter_id, post_type, post_id),
+    KEY status_created (status, created_at),
+    FOREIGN KEY (reporter_id) REFERENCES users(id) ON DELETE SET NULL,
+    FOREIGN KEY (resolved_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
+// Auto-migrate: the "[deleted]" placeholder account that deleted users' posts move to
+if (!DB::one("SELECT value FROM settings WHERE `key` = 'deleted_user_id'")) {
+    $_g = DB::one("SELECT id FROM users WHERE email = 'deleted@deleted.invalid'");
+    if (!$_g) {
+        DB::execute("INSERT INTO users (username, email, password_hash, role) VALUES ('[deleted]', 'deleted@deleted.invalid', '!', 'user')");
+        $_g = ['id' => DB::lastId()];
+    }
+    DB::execute("INSERT IGNORE INTO settings (`key`, `value`) VALUES ('deleted_user_id', ?)", [$_g['id']]);
+    unset($_g);
+}
+
+// Sign out deleted/banned accounts everywhere; pick up role changes.
+Auth::refresh();
+
 // Once per day, check for updates after the response is sent so users feel nothing
 if (Updater::shouldCheck()) {
     register_shutdown_function(function () {
@@ -196,7 +244,11 @@ $router->add('POST', '/reply', function() {
         [$thread_id]
     );
 
-    $count     = (int)DB::one("SELECT COUNT(*) AS c FROM replies WHERE thread_id = ? AND created_at <= NOW()", [$thread_id])['c'];
+    $count     = (int)DB::one("
+        SELECT COUNT(*) AS c FROM replies
+        WHERE thread_id = ? AND created_at <= NOW()
+          AND user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
+    ", [$thread_id, $user['id']])['c'];
     $last_page = max(1, (int)ceil($count / 30));
     $url       = '/' . $thread['section_slug'] . '/' . $thread['slug']
                  . ($last_page > 1 ? '?page=' . $last_page : '');
@@ -220,6 +272,14 @@ $router->add('POST', '/login', function() use ($config) {
             'title'       => 'Login — ' . $config['app_name'],
             'description' => '',
             'error'       => 'Invalid email or password.',
+        ]);
+        return;
+    }
+    if ($user['banned_at'] !== null) {
+        render('login', [
+            'title'       => 'Login — ' . $config['app_name'],
+            'description' => '',
+            'error'       => 'This account has been suspended.',
         ]);
         return;
     }
@@ -259,7 +319,7 @@ $router->add('POST', '/register', function() use ($config) {
         return;
     }
 
-    $role = DB::one("SELECT COUNT(*) AS c FROM users")['c'] == 0 ? 'admin' : 'user';
+    $role = DB::one("SELECT COUNT(*) AS c FROM users WHERE id != ?", [deleted_user_id()])['c'] == 0 ? 'admin' : 'user';
     DB::execute(
         "INSERT INTO users (username, email, password_hash, role) VALUES (?, ?, ?, ?)",
         [$username, $email, password_hash($pass, PASSWORD_DEFAULT), $role]
@@ -279,7 +339,7 @@ $router->add('GET', '/logout', function() {
 $router->add('GET', '/cp', function() use ($config) {
     Auth::requireAdmin();
     $sections = DB::all("SELECT * FROM sections ORDER BY display_order, name");
-    $users    = DB::all("SELECT id, username, email, role, source, created_at FROM users ORDER BY created_at ASC");
+    $users    = DB::all("SELECT id, username, email, role, source, banned_at, created_at FROM users WHERE id != ? ORDER BY created_at ASC", [deleted_user_id()]);
     $api_key  = DB::one("SELECT value FROM settings WHERE `key` = 'api_key'")['value'] ?? '';
     render('admin', [
         'sections'    => $sections,
@@ -338,7 +398,8 @@ $router->add('POST', '/cp/section', function() {
     if (!$name) { redirect('/cp'); return; }
 
     $reserved = ['login','register','logout','new-thread','reply','upload','admin','cp','webhook',
-                 'api','sitemap','robots','assets','uploads','install','config'];
+                 'api','sitemap','robots','assets','uploads','install','config',
+                 'account','report','block'];
     $candidate = unique_slug('sections', $name);
     if (in_array($candidate, $reserved, true)) { redirect('/cp'); return; }
 
@@ -371,44 +432,251 @@ $router->add('POST', '/cp/user/role', function() {
 $router->add('POST', '/reply/delete', function() {
     Auth::requireMod();
     csrf_verify();
-    $id    = (int)($_POST['id'] ?? 0);
-    $reply = $id ? DB::one("
-        SELECT r.*, t.slug AS thread_slug, t.id AS thread_id, s.slug AS section_slug, u.role AS author_role
-        FROM replies r
-        JOIN threads t ON t.id = r.thread_id
-        JOIN sections s ON s.id = t.section_id
-        JOIN users u ON u.id = r.user_id
-        WHERE r.id = ?
-    ", [$id]) : null;
+    $reply = delete_post('reply', (int)($_POST['id'] ?? 0));
     if (!$reply) { redirect($_SERVER['HTTP_REFERER'] ?? '/'); return; }
-    if (!Auth::isAdmin() && $reply['author_role'] === 'admin') { redirect($_SERVER['HTTP_REFERER'] ?? '/'); return; }
-
-    DB::execute("DELETE FROM replies WHERE id = ?", [$id]);
-    DB::execute("
-        UPDATE threads SET updated_at = updated_at,
-               reply_count = (SELECT COUNT(*) FROM replies r WHERE r.thread_id = threads.id AND r.created_at <= NOW())
-        WHERE id = ?
-    ", [$reply['thread_id']]);
-
     redirect('/' . $reply['section_slug'] . '/' . $reply['thread_slug']);
 });
 
 $router->add('POST', '/thread/delete', function() {
     Auth::requireMod();
     csrf_verify();
-    $id     = (int)($_POST['id'] ?? 0);
-    $thread = $id ? DB::one("
-        SELECT t.*, s.slug AS section_slug, u.role AS author_role
-        FROM threads t
-        JOIN sections s ON s.id = t.section_id
-        JOIN users u ON u.id = t.user_id
-        WHERE t.id = ?
-    ", [$id]) : null;
+    $thread = delete_post('thread', (int)($_POST['id'] ?? 0));
     if (!$thread) { redirect($_SERVER['HTTP_REFERER'] ?? '/'); return; }
-    if (!Auth::isAdmin() && $thread['author_role'] === 'admin') { redirect($_SERVER['HTTP_REFERER'] ?? '/'); return; }
-
-    DB::execute("DELETE FROM threads WHERE id = ?", [$id]);
     redirect('/' . $thread['section_slug']);
+});
+
+// ── Account (self-service deletion — App Store guideline 5.1.1(v)) ───────────
+$router->add('GET', '/account', function() use ($config) {
+    Auth::require();
+    $uid     = Auth::user()['id'];
+    $account = DB::one("SELECT id, username, email, role, created_at FROM users WHERE id = ?", [$uid]);
+    $blocked = DB::all("
+        SELECT u.id, u.username, b.created_at
+        FROM blocks b JOIN users u ON u.id = b.blocked_id
+        WHERE b.blocker_id = ? ORDER BY u.username
+    ", [$uid]);
+    render('account', [
+        'account'     => $account,
+        'blocked'     => $blocked,
+        'title'       => 'Your Account — ' . $config['app_name'],
+        'description' => '',
+        'noindex'     => true,
+    ]);
+});
+
+$router->add('POST', '/account/delete', function() use ($config) {
+    Auth::require();
+    csrf_verify();
+    $uid  = (int)Auth::user()['id'];
+    $user = DB::one("SELECT * FROM users WHERE id = ?", [$uid]);
+
+    $error = null;
+    if (!password_verify($_POST['password'] ?? '', $user['password_hash'])) {
+        $error = 'Incorrect password. Your account was not deleted.';
+    } elseif (empty($_POST['confirm'])) {
+        $error = 'Please tick the box to confirm you want to delete your account.';
+    } elseif ($user['role'] === 'admin'
+              && (int)DB::one("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'")['c'] <= 1) {
+        $error = 'You are the only admin. Make another account an admin before deleting yours.';
+    }
+    if ($error) {
+        flash('error', $error);
+        redirect('/account#delete');
+        return;
+    }
+
+    delete_account($uid);
+    Auth::logout();
+    render('account_deleted', [
+        'title'       => 'Account Deleted — ' . $config['app_name'],
+        'description' => '',
+        'noindex'     => true,
+    ]);
+});
+
+// ── Block / unblock ───────────────────────────────────────────────────────────
+$router->add('POST', '/block', function() {
+    Auth::require();
+    csrf_verify();
+    $target = (int)($_POST['user_id'] ?? 0);
+    $back   = $_SERVER['HTTP_REFERER'] ?? '/';
+    if (!can_act_on($target) || !DB::one("SELECT id FROM users WHERE id = ?", [$target])) { redirect($back); return; }
+
+    if (($_POST['action'] ?? 'block') === 'unblock') {
+        DB::execute("DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?", [Auth::user()['id'], $target]);
+        flash('success', 'User unblocked.');
+    } else {
+        DB::execute("INSERT IGNORE INTO blocks (blocker_id, blocked_id) VALUES (?, ?)", [Auth::user()['id'], $target]);
+        flash('success', 'User blocked. You won’t see their posts any more. You can unblock them from your account page.');
+    }
+    redirect($back);
+});
+
+// ── Report a post ─────────────────────────────────────────────────────────────
+// Loads a visible thread or reply for the report form: [post, author_id, url, label].
+$load_reportable = function(string $type, int $id): ?array {
+    if ($type === 'thread') {
+        $p = DB::one("
+            SELECT t.id, t.user_id, t.title, t.body, u.username AS author, CONCAT('/', s.slug, '/', t.slug) AS url
+            FROM threads t JOIN sections s ON s.id = t.section_id JOIN users u ON u.id = t.user_id
+            WHERE t.id = ? AND t.created_at <= NOW()
+        ", [$id]);
+        return $p ? $p + ['url_full' => $p['url']] : null;
+    }
+    if ($type === 'reply') {
+        $p = DB::one("
+            SELECT r.id, r.user_id, t.title, r.body, u.username AS author
+            FROM replies r JOIN threads t ON t.id = r.thread_id JOIN users u ON u.id = r.user_id
+            WHERE r.id = ? AND r.created_at <= NOW() AND t.created_at <= NOW()
+        ", [$id]);
+        return $p ? $p + ['url_full' => reply_url($id)] : null;
+    }
+    return null;
+};
+
+$router->add('GET', '/report', function() use ($config, $load_reportable) {
+    Auth::require();
+    $type = $_GET['type'] ?? '';
+    $post = $load_reportable($type, (int)($_GET['id'] ?? 0));
+    if (!$post || !can_act_on((int)$post['user_id'])) { http_response_code(404); render('404', ['title' => 'Not Found', 'description' => '']); return; }
+    render('report', [
+        'type'        => $type,
+        'post'        => $post,
+        'title'       => 'Report Post — ' . $config['app_name'],
+        'description' => '',
+        'noindex'     => true,
+    ]);
+});
+
+$router->add('POST', '/report', function() use ($load_reportable) {
+    Auth::require();
+    csrf_verify();
+    $type   = $_POST['type'] ?? '';
+    $id     = (int)($_POST['id'] ?? 0);
+    $reason = $_POST['reason'] ?? '';
+    $post   = $load_reportable($type, $id);
+    if (!$post || !can_act_on((int)$post['user_id']) || !isset(REPORT_REASONS[$reason])) {
+        flash('error', 'Could not submit that report.');
+        redirect($post['url_full'] ?? '/');
+        return;
+    }
+    $details = mb_substr(trim($_POST['details'] ?? ''), 0, 2000);
+    $uid     = Auth::user()['id'];
+    DB::execute("
+        INSERT INTO reports (reporter_id, post_type, post_id, reason, details) VALUES (?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE reason = VALUES(reason), details = VALUES(details),
+                                status = 'open', resolution = NULL, resolved_by = NULL, resolved_at = NULL,
+                                created_at = NOW()
+    ", [$uid, $type, $id, $reason, $details ?: null]);
+
+    $msg = 'Thanks for the report. A moderator will review it within 24 hours.';
+    if (!empty($_POST['block'])) {
+        DB::execute("INSERT IGNORE INTO blocks (blocker_id, blocked_id) VALUES (?, ?)", [$uid, $post['user_id']]);
+        $msg .= ' You’ve also blocked ' . $post['author'] . '.';
+    }
+    flash('success', $msg);
+    redirect($post['url_full']);
+});
+
+// ── Moderator report queue ────────────────────────────────────────────────────
+$router->add('GET', '/cp/reports', function() use ($config) {
+    Auth::requireMod();
+    header('Cache-Control: no-store');
+    $reports = DB::all("
+        SELECT rp.*, u.username AS reporter
+        FROM reports rp LEFT JOIN users u ON u.id = rp.reporter_id
+        WHERE rp.status = 'open'
+        ORDER BY rp.created_at ASC
+    ");
+    foreach ($reports as &$rp) {
+        $rp['post'] = $rp['post_type'] === 'thread'
+            ? DB::one("
+                SELECT t.title, t.body, t.user_id, u.username AS author, u.role AS author_role, u.banned_at,
+                       CONCAT('/', s.slug, '/', t.slug) AS url
+                FROM threads t JOIN sections s ON s.id = t.section_id JOIN users u ON u.id = t.user_id
+                WHERE t.id = ?", [$rp['post_id']])
+            : DB::one("
+                SELECT t.title, r.body, r.user_id, u.username AS author, u.role AS author_role, u.banned_at
+                FROM replies r JOIN threads t ON t.id = r.thread_id JOIN users u ON u.id = r.user_id
+                WHERE r.id = ?", [$rp['post_id']]);
+        if ($rp['post'] && $rp['post_type'] === 'reply') $rp['post']['url'] = reply_url((int)$rp['post_id']);
+    }
+    unset($rp);
+    $recent = DB::all("
+        SELECT rp.post_type, rp.post_id, rp.reason, rp.resolution, rp.resolved_at, m.username AS moderator
+        FROM reports rp LEFT JOIN users m ON m.id = rp.resolved_by
+        WHERE rp.status = 'resolved'
+        ORDER BY rp.resolved_at DESC LIMIT 20
+    ");
+    render('reports', [
+        'reports'     => $reports,
+        'recent'      => $recent,
+        'title'       => 'Reports — ' . $config['app_name'],
+        'description' => '',
+        'noindex'     => true,
+    ]);
+});
+
+$router->add('POST', '/cp/reports/action', function() {
+    Auth::requireMod();
+    csrf_verify();
+    $report = DB::one("SELECT * FROM reports WHERE id = ? AND status = 'open'", [(int)($_POST['id'] ?? 0)]);
+    $action = $_POST['action'] ?? '';
+    if (!$report || !in_array($action, ['dismiss', 'delete', 'delete_ban'], true)) { redirect('/cp/reports'); return; }
+    $mod = Auth::user()['id'];
+
+    if ($action === 'dismiss') {
+        DB::execute("
+            UPDATE reports SET status = 'resolved', resolution = 'dismissed', resolved_by = ?, resolved_at = NOW()
+            WHERE post_type = ? AND post_id = ? AND status = 'open'
+        ", [$mod, $report['post_type'], $report['post_id']]);
+        flash('success', 'Report dismissed.');
+        redirect('/cp/reports');
+        return;
+    }
+
+    $author = DB::one("
+        SELECT u.id, u.username, u.role FROM users u
+        JOIN " . ($report['post_type'] === 'thread' ? 'threads' : 'replies') . " p ON p.user_id = u.id
+        WHERE p.id = ?
+    ", [$report['post_id']]);
+
+    $deleted = delete_post($report['post_type'], (int)$report['post_id']);
+    if (!$deleted) {
+        // Already gone (e.g. its thread was deleted) — close the reports; otherwise we lack permission.
+        $exists = DB::one("SELECT id FROM " . ($report['post_type'] === 'thread' ? 'threads' : 'replies') . " WHERE id = ?", [$report['post_id']]);
+        if ($exists) { flash('error', 'Only an admin can delete an admin’s post.'); redirect('/cp/reports'); return; }
+        DB::execute("
+            UPDATE reports SET status = 'resolved', resolution = 'deleted', resolved_by = ?, resolved_at = NOW()
+            WHERE post_type = ? AND post_id = ? AND status = 'open'
+        ", [$mod, $report['post_type'], $report['post_id']]);
+    }
+    $msg = 'Post deleted.';
+    if ($action === 'delete_ban' && $author) {
+        if (can_ban($author)) {
+            DB::execute("UPDATE users SET banned_at = NOW() WHERE id = ? AND banned_at IS NULL", [$author['id']]);
+            $msg .= ' ' . $author['username'] . ' has been banned.';
+        } else {
+            $msg .= ' You can’t ban ' . $author['username'] . '.';
+        }
+    }
+    flash('success', $msg);
+    redirect('/cp/reports');
+});
+
+// Ban / unban from the admin user list (mods ban from the report queue).
+$router->add('POST', '/cp/user/ban', function() {
+    Auth::requireMod();
+    csrf_verify();
+    $target = DB::one("SELECT id, username, role FROM users WHERE id = ?", [(int)($_POST['id'] ?? 0)]);
+    if ($target && can_ban($target)) {
+        if (($_POST['action'] ?? 'ban') === 'unban') {
+            DB::execute("UPDATE users SET banned_at = NULL WHERE id = ?", [$target['id']]);
+        } else {
+            DB::execute("UPDATE users SET banned_at = NOW() WHERE id = ? AND banned_at IS NULL", [$target['id']]);
+        }
+    }
+    redirect($_SERVER['HTTP_REFERER'] ?? '/cp');
 });
 
 // ── API ───────────────────────────────────────────────────────────────────────
@@ -432,13 +700,13 @@ $router->add('GET', '/api/sections', function() {
 $router->add('GET', '/api/users', function() {
     API::auth();
     [$limit, $offset] = API::paging();
-    $where  = '';
-    $params = [];
-    if (!empty($_GET['role'])) { $where = 'WHERE u.role = ?'; $params[] = $_GET['role']; }
+    $where  = 'WHERE u.id != ?';
+    $params = [deleted_user_id()];
+    if (!empty($_GET['role'])) { $where .= ' AND u.role = ?'; $params[] = $_GET['role']; }
 
     $total = (int)DB::one("SELECT COUNT(*) AS c FROM users u $where", $params)['c'];
     $users = DB::all("
-        SELECT u.id, u.username, u.email, u.role, u.source, u.created_at,
+        SELECT u.id, u.username, u.email, u.role, u.source, u.banned_at, u.created_at,
                (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS thread_count,
                (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id) AS reply_count
         FROM users u $where
@@ -763,6 +1031,9 @@ $router->add('GET', '/robots.txt', function() use ($config) {
     echo "Disallow: /cp\n";
     echo "Disallow: /admin\n";
     echo "Disallow: /webhook\n";
+    echo "Disallow: /account\n";
+    echo "Disallow: /report\n";
+    echo "Disallow: /block\n";
     echo "\nSitemap: " . $config['app_url'] . "/sitemap.xml\n";
     exit;
 });
@@ -788,7 +1059,13 @@ $router->add('GET', '/{slug}', function(array $p) use ($config, $PER_PAGE) {
     if (!$section) { http_response_code(404); render('404', ['title' => 'Not Found', 'description' => '']); return; }
 
     $page  = max(1, (int)($_GET['page'] ?? 1));
-    $total = (int)DB::one("SELECT COUNT(*) AS c FROM threads WHERE section_id = ? AND created_at <= NOW()", [$section['id']])['c'];
+    // Hide threads by users the viewer blocked (logged-in pages aren't edge-cached).
+    $viewer = (int)(Auth::user()['id'] ?? 0);
+    $total = (int)DB::one("
+        SELECT COUNT(*) AS c FROM threads
+        WHERE section_id = ? AND created_at <= NOW()
+          AND user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
+    ", [$section['id'], $viewer])['c'];
     $pg    = paginate($total, $PER_PAGE, $page);
 
     $threads = DB::all("
@@ -796,9 +1073,10 @@ $router->add('GET', '/{slug}', function(array $p) use ($config, $PER_PAGE) {
         FROM threads t
         JOIN users u ON u.id = t.user_id
         WHERE t.section_id = ? AND t.created_at <= NOW()
+          AND t.user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
         ORDER BY t.updated_at DESC
         LIMIT ? OFFSET ?
-    ", [$section['id'], $PER_PAGE, $pg['offset']]);
+    ", [$section['id'], $viewer, $PER_PAGE, $pg['offset']]);
 
     $base  = $config['app_url'] . '/' . $section['slug'];
     $items = [];
@@ -853,7 +1131,13 @@ $router->add('GET', '/{section}/{thread}', function(array $p) use ($config) {
     DB::execute("UPDATE threads SET view_count = view_count + 1, updated_at = updated_at WHERE id = ?", [$thread['id']]);
 
     $page  = max(1, (int)($_GET['page'] ?? 1));
-    $total = (int)DB::one("SELECT COUNT(*) AS c FROM replies WHERE thread_id = ? AND created_at <= NOW()", [$thread['id']])['c'];
+    // Replies from users the viewer blocked are left out (logged-in pages aren't edge-cached).
+    $viewer = (int)(Auth::user()['id'] ?? 0);
+    $total = (int)DB::one("
+        SELECT COUNT(*) AS c FROM replies
+        WHERE thread_id = ? AND created_at <= NOW()
+          AND user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
+    ", [$thread['id'], $viewer])['c'];
     $thread['reply_count'] = $total;   // exact even if publish_due() hasn't caught up yet
     $pg    = paginate($total, 30, $page);
 
@@ -861,9 +1145,10 @@ $router->add('GET', '/{section}/{thread}', function(array $p) use ($config) {
         SELECT r.*, u.username AS author, u.role AS author_role
         FROM replies r JOIN users u ON u.id = r.user_id
         WHERE r.thread_id = ? AND r.created_at <= NOW()
-        ORDER BY r.created_at ASC
+          AND r.user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
+        ORDER BY r.created_at ASC, r.id ASC
         LIMIT ? OFFSET ?
-    ", [$thread['id'], 30, $pg['offset']]);
+    ", [$thread['id'], $viewer, 30, $pg['offset']]);
 
     $base   = $config['app_url'] . '/' . $section['slug'] . '/' . $thread['slug'];
     $schema = json_encode([
@@ -886,6 +1171,7 @@ $router->add('GET', '/{section}/{thread}', function(array $p) use ($config) {
         'section'          => $section,
         'thread'           => $thread,
         'replies'          => $replies,
+        'op_blocked'       => in_array((int)$thread['user_id'], blocked_ids(), true),
         'pg'               => $pg,
         'title'            => $thread['title'] . ' — ' . $section['name'] . ' — ' . $config['app_name'],
         'description'      => excerpt($thread['body']),

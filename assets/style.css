@@ -27,7 +27,7 @@ body {
 #site-header nav { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 #site-header nav a { color: #b8d4f0; text-decoration: none; font-size: 0.875rem; }
 #site-header nav a:hover { color: #fff; }
-.username { color: #7ab3e0; font-size: 0.875rem; }
+.username, #site-header nav a.username { color: #7ab3e0; font-size: 0.875rem; }
 
 /* ── Main ── */
 main.container { padding: 24px 16px; flex: 1; }
@@ -166,6 +166,23 @@ main.container { padding: 24px 16px; flex: 1; }
 .btn-sm { padding: 4px 10px; font-size: 0.78rem; }
 .inline-delete { display: inline; margin-left: 10px; }
 .inline-delete button { padding: 2px 8px; font-size: 0.75rem; vertical-align: middle; }
+
+/* ── Report / block / account ── */
+.inline-form { display: inline; }
+.link-btn { background: none; border: none; padding: 0; font: inherit; color: #1a3a5c; cursor: pointer; }
+.link-btn:hover, .post-actions a:hover { text-decoration: underline; }
+.post-actions a { color: #1a3a5c; text-decoration: none; }
+.blocked-notice { color: #888; font-style: italic; padding: 6px 0; }
+.badge-banned { background: #c0392b; color: #fff; }
+.badge-count  { background: #c0392b; color: #fff; margin-left: 2px; }
+.report-item { border-top: 1px solid #eee; padding: 14px 0; }
+.report-item:first-of-type { border-top: none; padding-top: 0; }
+.report-quote { background: #f7f8f9; border-left: 3px solid #ccc; padding: 10px 14px; margin: 8px 0 12px; font-size: 0.9rem; word-break: break-word; }
+.report-details { font-size: 0.9rem; margin: 4px 0 8px; }
+.report-actions .inline-form { margin-right: 6px; }
+.muted { color: #888; font-size: 0.9rem; }
+.danger-zone { border: 1px solid #f5c6cb; }
+.danger-zone h2 { color: #c0392b; }
 
 /* ── BB code toolbar ── */
 .bb-toolbar { display: flex; gap: 4px; margin-bottom: 6px; }

@@ -126,6 +126,150 @@ function role_badge(string $role): string {
     };
 }
 
+/**
+ * Id of the shared "[deleted]" placeholder account. When a user deletes their
+ * account, their threads and replies are reassigned to it and their own row is
+ * removed. It can't log in ('!' is not a valid password hash).
+ */
+function deleted_user_id(): int {
+    static $id = null;
+    if ($id === null) {
+        $id = (int)(DB::one("SELECT value FROM settings WHERE `key` = 'deleted_user_id'")['value'] ?? 0);
+    }
+    return $id;
+}
+
+/** Permanently delete a user's account; their posts stay, credited to [deleted]. */
+function delete_account(int $user_id): void {
+    $ghost = deleted_user_id();
+    if (!$ghost || $user_id === $ghost) throw new RuntimeException('Cannot delete this account.');
+    $pdo = DB::connect();
+    $pdo->beginTransaction();
+    try {
+        DB::execute("UPDATE threads SET user_id = ?, updated_at = updated_at WHERE user_id = ?", [$ghost, $user_id]);
+        DB::execute("UPDATE replies SET user_id = ? WHERE user_id = ?", [$ghost, $user_id]);
+        // Cascades to blocks; reports they filed keep reporter_id = NULL.
+        DB::execute("DELETE FROM users WHERE id = ?", [$user_id]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+}
+
+/**
+ * Delete a thread (cascading its replies) or a reply, keeping the thread's
+ * reply_count right. Moderators can't delete an admin's posts. Returns the post
+ * (with section_slug / thread_slug for redirects), or null if it wasn't deleted.
+ */
+function delete_post(string $type, int $id): ?array {
+    if ($type === 'thread') {
+        $post = DB::one("
+            SELECT t.*, s.slug AS section_slug, u.role AS author_role
+            FROM threads t JOIN sections s ON s.id = t.section_id JOIN users u ON u.id = t.user_id
+            WHERE t.id = ?
+        ", [$id]);
+    } elseif ($type === 'reply') {
+        $post = DB::one("
+            SELECT r.*, t.slug AS thread_slug, s.slug AS section_slug, u.role AS author_role
+            FROM replies r JOIN threads t ON t.id = r.thread_id
+            JOIN sections s ON s.id = t.section_id JOIN users u ON u.id = r.user_id
+            WHERE r.id = ?
+        ", [$id]);
+    } else {
+        return null;
+    }
+    if (!$post) return null;
+    if (!Auth::isAdmin() && $post['author_role'] === 'admin') return null;
+
+    if ($type === 'thread') {
+        DB::execute("DELETE FROM threads WHERE id = ?", [$id]);
+    } else {
+        DB::execute("DELETE FROM replies WHERE id = ?", [$id]);
+        DB::execute("
+            UPDATE threads SET updated_at = updated_at,
+                   reply_count = (SELECT COUNT(*) FROM replies r WHERE r.thread_id = threads.id AND r.created_at <= NOW())
+            WHERE id = ?
+        ", [$post['thread_id']]);
+    }
+    // Any open reports on it are now handled.
+    DB::execute("
+        UPDATE reports SET status = 'resolved', resolution = 'deleted', resolved_by = ?, resolved_at = NOW()
+        WHERE post_type = ? AND post_id = ? AND status = 'open'
+    ", [Auth::user()['id'] ?? null, $type, $id]);
+    return $post;
+}
+
+/** Can the current user ban this account? Mods ban users; admins ban users and mods; nobody bans admins. */
+function can_ban(array $target): bool {
+    if ((int)$target['id'] === deleted_user_id()) return false;
+    if ((int)$target['id'] === (int)(Auth::user()['id'] ?? 0)) return false;
+    if ($target['role'] === 'admin') return false;
+    if ($target['role'] === 'moderator') return Auth::isAdmin();
+    return Auth::isMod();
+}
+
+/** Ids of the users the current viewer has blocked. */
+function blocked_ids(): array {
+    static $ids = null;
+    if ($ids === null) {
+        $ids = Auth::check()
+            ? array_map('intval', array_column(DB::all("SELECT blocked_id FROM blocks WHERE blocker_id = ?", [Auth::user()['id']]), 'blocked_id'))
+            : [];
+    }
+    return $ids;
+}
+
+/** Can the current viewer report / block the author of a post? */
+function can_act_on(int $author_id): bool {
+    return Auth::check() && $author_id !== (int)Auth::user()['id'] && $author_id !== deleted_user_id();
+}
+
+/**
+ * "Report · Block" links shown on other people's posts. No confirm() dialog:
+ * blocking is undone in one tap, and an embedded WKWebView only shows JS
+ * dialogs if the app implements them.
+ */
+function post_actions(string $type, int $post_id, int $author_id, string $author): string {
+    return ' <span class="post-actions">&middot; '
+        . '<a href="/report?type=' . $type . '&amp;id=' . $post_id . '" rel="nofollow">Report</a>'
+        . ' &middot; <form method="post" action="/block" class="inline-form">' . csrf_field()
+        . '<input type="hidden" name="user_id" value="' . $author_id . '">'
+        . '<button type="submit" class="link-btn" title="Hide all posts by ' . h($author) . '">Block</button>'
+        . '</form></span>';
+}
+
+/** Public URL of a reply, on the right page of its thread. */
+function reply_url(int $reply_id): ?string {
+    $r = DB::one("
+        SELECT r.thread_id, r.created_at, r.id, t.slug AS thread_slug, s.slug AS section_slug
+        FROM replies r JOIN threads t ON t.id = r.thread_id JOIN sections s ON s.id = t.section_id
+        WHERE r.id = ?
+    ", [$reply_id]);
+    if (!$r) return null;
+    $pos  = (int)DB::one("
+        SELECT COUNT(*) AS c FROM replies
+        WHERE thread_id = ? AND created_at <= NOW() AND (created_at < ? OR (created_at = ? AND id <= ?))
+    ", [$r['thread_id'], $r['created_at'], $r['created_at'], $r['id']])['c'];
+    $page = max(1, (int)ceil($pos / 30));
+    return '/' . $r['section_slug'] . '/' . $r['thread_slug'] . ($page > 1 ? '?page=' . $page : '') . '#r' . $reply_id;
+}
+
+/** Number of open reports, for the moderator header link. */
+function open_report_count(): int {
+    return (int)DB::one("SELECT COUNT(*) AS c FROM reports WHERE status = 'open'")['c'];
+}
+
+const REPORT_REASONS = [
+    'spam'       => 'Spam or advertising',
+    'harassment' => 'Harassment or bullying',
+    'hate'       => 'Hate speech',
+    'sexual'     => 'Sexual or explicit content',
+    'violence'   => 'Violence or threats',
+    'illegal'    => 'Illegal activity',
+    'other'      => 'Something else',
+];
+
 function render(string $tpl, array $vars = []): void {
     global $config;
     $vars += ['config' => $config, 'flash' => get_flash()];

@@ -17,9 +17,25 @@ class Auth {
         $_SESSION['role']     = $user['role'] ?? 'user';
     }
 
+    /**
+     * Re-check the logged-in account against the database on every request, so a
+     * deleted or banned account is signed out on all devices and role/username
+     * changes take effect immediately. Run after migrations (needs banned_at).
+     */
+    public static function refresh(): void {
+        if (!self::check()) return;
+        $u = DB::one("SELECT username, role, banned_at FROM users WHERE id = ?", [$_SESSION['uid']]);
+        if (!$u || $u['banned_at'] !== null) {
+            self::logout();
+            return;
+        }
+        $_SESSION['username'] = $u['username'];
+        $_SESSION['role']     = $u['role'];
+    }
+
     public static function logout(): void {
         $_SESSION = [];
-        session_destroy();
+        if (session_status() === PHP_SESSION_ACTIVE) session_destroy();
     }
 
     public static function check(): bool {
